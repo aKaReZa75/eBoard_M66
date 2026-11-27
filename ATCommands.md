@@ -62,12 +62,15 @@ This comprehensive tree structure provides a complete reference for GSM/GPRS mod
    │   
    ├── MQTT Operations
    │   ├── MQTT Configuration
-   │   │   └── AT+QMTCFG="keepalive",0,120 - Configure MQTT keep-alive timer
+   │   │   ├── AT+QMTCFG="keepalive",0,120 - Configure MQTT keep-alive timer
+   │   │   └── AT+QMTCFG="session",0,0 - Keep the session on the broker (needed for QoS 1)
    │   ├── MQTT Connection
    │   │   ├── AT+QMTOPEN=0,"<IP>","<PORT>" - Opens MQTT connection to the server
    │   │   └── AT+QMTCONN=0,"<ClientID>","<Username>","<Password>" - Connects to MQTT broker
    │   ├── MQTT Messaging
-   │   │   └── AT+QMTPUB=0,0,0,0,"<Topic>" - Publishes data to a specific MQTT topic
+   │   │   ├── AT+QMTPUB=0,0,0,0,"<Topic>" - Publishes data to a specific MQTT topic
+   │   │   ├── AT+QMTSUB=0,<MsgID>,"<Topic>",<QoS> - Subscribes to an MQTT topic
+   │   │   └── +QMTRECV: 0,<RecvID>,<Topic>,<Payload> - Incoming message from a subscribed topic
    │   ├── MQTT Status Monitoring
    │   │   ├── AT+QMTOPEN?          - Check MQTT open status
    │   │   ├── AT+QMTCONN?          - Check MQTT connection status  
@@ -766,11 +769,12 @@ This command lets you confirm that IP address, which is essential before opening
 | `AT+QILOCIP`        | Get IP address assigned via GPRS | Confirms that the connection to the network is active    |
 
 # ☁️ **MQTT Configuration and Status**
-This category includes commands to set MQTT session parameters (like keepalive), check the status of socket and MQTT connections, monitor publish status, and properly disconnect—essential for IoT data exchange via MQTT protocol.
+This category includes commands to set MQTT session parameters (like keepalive), check the status of socket and MQTT connections, monitor publish status, subscribe to topics, and properly disconnect—essential for IoT data exchange via MQTT protocol.
 
 | Command                                               | Description                              |
 | ----------------------------------------------------- | ---------------------------------------- |
 | `AT+QMTCFG="keepalive",0,120`                         | Configure MQTT keep-alive timer.         |
+| `AT+QMTCFG="session",0,0`                             | Keep the broker session (for QoS 1).     |
 | `AT+QMTOPEN?`                                         | Check MQTT open status.                  |
 | `AT+QMTCONN?`                                         | Check MQTT connection status.            |
 | `AT+QMTPUB?`                                          | Check MQTT publish status.               |
@@ -778,6 +782,7 @@ This category includes commands to set MQTT session parameters (like keepalive),
 | `AT+QMTOPEN=0,"<IP>","<PORT>"`                        | Opens MQTT connection to the server.     |
 | `AT+QMTCONN=0,"<ClientID>","<Username>","<Password>"` | Connects to MQTT broker.                 |
 | `AT+QMTPUB=0,0,0,0,"<Topic>"`                         | Publishes data to a specific MQTT topic. |         
+| `AT+QMTSUB=0,<msg_id>,"<Topic>",<qos>`                | Subscribes to an MQTT topic.             |
 
 
 ## ✅ `AT+QMTCFG="keepalive",0,120`
@@ -967,7 +972,7 @@ Use this to complete **MQTT login** after opening the socket. This step includes
 | **Parameters**  |                                                            |
 
 * `<client_idx>` = MQTT client index (e.g., `0`)
-* `<msg_id>` = Message ID (use `0` for auto-ID)
+* `<msg_id>` = Message ID (`0` is allowed only with QoS 0; for QoS 1 or 2 use a number from `1` to `65535`)
 * `<qos>` = Quality of Service (0, 1, or 2)
 * `<retain>` = Retain flag (0 = no retain, 1 = retain message)
 * `<topic>` = MQTT topic string (e.g., `"sensor/temp"`)
@@ -992,16 +997,126 @@ OK
 This sends data to a broker under the specified topic. After executing this command, the modem waits for the **message payload**, which must be followed by **Ctrl+Z** to complete the publish.
 
 
+## ✅ `AT+QMTCFG="session",0,0`
+
+| **Description**       | Choose whether the broker **keeps the session** (subscriptions and queued messages) after the module disconnects. |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **Syntax**            | `AT+QMTCFG="session",<client_idx>,<clean_session>`                                                                |
+| **Expected Response** | `OK`                                                                                                              |
+| **Error Response**    | `ERROR` if parameters are invalid.                                                                                |
+
+**Parameters:**
+
+* `"session"` = keyword to configure the session type
+* `<client_idx>` = MQTT client index (usually `0`)
+* `<clean_session>` = `0` the broker **keeps** the subscriptions and queues messages while the module is offline, `1` clean session (default): the broker forgets everything when the module disconnects
+
+**Explanation:**
+This is what allows a battery-powered module that is not always online to receive messages that were sent while it was off. It is needed **only on the module that receives** messages (subscriber), and it only has an effect together with **QoS 1** (see `AT+QMTSUB`).
+
+Rules for it to work:
+
+* Send it **before** `AT+QMTOPEN` (every start-up).
+* Use the **same ClientID** in `AT+QMTCONN` every time. The broker finds the stored session by ClientID.
+* Subscribe **at least once** with `AT+QMTSUB` before any message is sent, because the broker does not queue anything for a client it has never seen.
+
+| QoS | Session           | Message sent while the module is offline |
+| --- | ----------------- | ---------------------------------------- |
+| 0   | `1` (clean)       | Lost                                     |
+| 1   | `1` (clean)       | Lost                                     |
+| 0   | `0` (keep)        | Lost (QoS 0 is never queued)             |
+| 1   | `0` (keep)        | Queued and delivered at the next connect |
+
+## ✅ `AT+QMTSUB=0,<msg_id>,"<Topic>",<qos>`
+
+| **Description**       | Subscribe to a **topic** so the broker forwards the messages published on it. |
+| --------------------- | ----------------------------------------------------------------------------- |
+| **Syntax**            | `AT+QMTSUB=<client_idx>,<msg_id>,"<topic>",<qos>`                             |
+| **Expected Response** | `OK` followed by `+QMTSUB: <client_idx>,<msg_id>,<result>,<value>`            |
+| **Error Response**    | `ERROR` if the socket is not connected or the syntax is wrong.                |
+
+**Parameters:**
+
+* `<client_idx>` = MQTT client index (e.g., `0`)
+* `<msg_id>` = Message ID, a number from `1` to `65535` (**never `0`**), use a different number for each subscribe
+* `<topic>` = Topic to subscribe to (e.g., `"GPS_Tracker/GPS_Board1/Control"`)
+* `<qos>` = Maximum QoS you accept for this topic (`0`, `1` or `2`)
+
+**Example:**
+
+```
+AT+QMTSUB=0,1,"GPS_Tracker/GPS_Board1/Control",0    // QoS 0 (simplest)
+OK
++QMTSUB: 0,1,0,0
+
+AT+QMTSUB=0,1,"GPS_Tracker/GPS_Board1/Control",1    // QoS 1
+OK
++QMTSUB: 0,1,0,1
+```
+
+* First `0` = client index
+* `1` = message ID
+* Third `0` = result (`0` = success, `1` = retransmission, `2` = failed to send)
+* Last number = QoS granted by the broker (`128` = subscription refused)
+
+**QoS levels:**
+
+| QoS | Behaviour                                                                  | Use when                                                          |
+| --- | -------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| 0   | At most once. No acknowledgement. Never queued by the broker.              | The module is always online and an occasional lost message is OK. |
+| 1   | At least once. Acknowledged. Queued while offline if the session is kept.  | A message must arrive, but the module is not always online.       |
+| 2   | Exactly once. 4-step handshake, slower and heavier.                        | Rarely needed. Duplicates are not acceptable.                     |
+
+**Explanation:**
+The QoS really used for delivery is the **lower** of the publisher's QoS and the subscription QoS. For example, if Node-RED publishes with QoS 1 but the module subscribed with QoS 0, the message is delivered with QoS 0 and is lost while the module is offline.
+
+**To receive messages sent while the module is offline (QoS 1):**
+
+1. Publisher uses QoS 1 (for example the Node-RED `mqtt out` node).
+2. `AT+QMTCFG="session",0,0` before `AT+QMTOPEN`.
+3. A fixed ClientID in `AT+QMTCONN`.
+4. `AT+QMTSUB=...,1` (QoS 1), done at least once before the messages are sent.
+5. The broker must have persistence enabled (see the Raspberry Pi MQTT broker guide).
+
+Several topics can be subscribed in one command: `AT+QMTSUB=0,2,"topic/a",0,"topic/b",1`
+
+> QoS 1 can deliver the same message **twice**. Put a sequence number in the payload if a repeated command is a problem.
+
+## ✅ `+QMTRECV` (Incoming Message)
+
+| **Description**       | **Unsolicited message** printed by the module when a message arrives on a subscribed topic. |
+| --------------------- | ------------------------------------------------------------------------------------------- |
+| **Syntax**            | Not a command. The module sends it by itself.                                               |
+| **Format**            | `+QMTRECV: <client_idx>,<recv_id>,<topic>,<payload>`                                        |
+
+**Example:**
+
+```
++QMTRECV: 0,0,GPS_Tracker/GPS_Board1/Control,Test
+```
+
+* First `0` = client index
+* Second `0` = receive ID
+* `GPS_Tracker/GPS_Board1/Control` = topic the message arrived on
+* `Test` = payload
+
+**Explanation:**
+This can arrive at **any time**, even in the middle of the response to another command, so search for `+QMTRECV:` in every received buffer, not only after sending a command. With QoS 1 and a kept session, the queued messages arrive **one after another right after `AT+QMTCONN` / `AT+QMTSUB`**, so one buffer can hold several `+QMTRECV` lines. Some firmware versions print the topic and payload inside quotation marks (`"topic","payload"`), so check the real output of your module before writing the parser.
+
+> If the connection to the broker is lost, the module sends `+QMTSTAT: <client_idx>,<err_code>`. Repeat `AT+QMTOPEN`, `AT+QMTCONN` and `AT+QMTSUB` in that case.
+
 ## 📊 Summary Table
 
 | Command                                  | Purpose                          | Example Use                             |
 | ---------------------------------------- | -------------------------------- | --------------------------------------- |
 | `AT+QMTCFG="keepalive",0,120`            | Set MQTT keep-alive timer        | Keep session alive with ping every ١٢٠s |
+| `AT+QMTCFG="session",0,0`                | Keep the session on the broker   | Needed for QoS 1 offline delivery       |
 | `AT+QMTOPEN=0,"mqtt.example.com","1883"` | Open socket to MQTT broker       | Connects TCP layer to broker            |
 | `AT+QMTOPEN?`                            | Check socket open status         | `+QMTOPEN: 0,0` = open success          |
 | `AT+QMTCONN=0,"Client123","user","pass"` | Authenticate MQTT connection     | Connects using credentials              |
 | `AT+QMTCONN?`                            | Check MQTT authentication status | `+QMTCONN: 0,0` = connected             |
 | `AT+QMTPUB=0,0,0,0,"sensor/temp"`        | Publish to MQTT topic            | Sends data after prompt                 |
+| `AT+QMTSUB=0,1,"cmd/topic",1`            | Subscribe to MQTT topic          | `+QMTSUB: 0,1,0,1` = QoS 1 granted      |
 | `AT+QMTPUB?`                             | Verify last publish result       | `+QMTPUB: 0,0,0` = success              |
 | `AT+QMTDISC=0`                           | Disconnect MQTT session          | Clean shutdown; releases session        |
 
@@ -1172,6 +1287,7 @@ Connect to an MQTT broker and authenticate.
 
 ```
 AT+QMTCFG="keepalive",0,120         // Keep-alive timer
+AT+QMTCFG="session",0,0             // (Optional) Keep broker session, only for a QoS 1 subscriber (see step 12)
 AT+QMTOPEN=0,"broker.hivemq.com",1883   // Open MQTT socket
 (wait for +QMTOPEN: 0,0)
 
@@ -1182,6 +1298,7 @@ AT+QMTCONN=0,"client_id","user","pass"  // Connect client
 | Command | Purpose | Notes |
 |---------|---------|-------|
 | `AT+QMTCFG=...` | Set keepalive interval | Recommended: 120 seconds |
+| `AT+QMTCFG="session",0,0` | Keep the broker session | Optional, only for a QoS 1 subscriber. Send before `AT+QMTOPEN` |
 | `AT+QMTOPEN=...` | Connect to MQTT broker | Wait for confirmation |
 | `AT+QMTCONN=...` | Authenticate MQTT session | Include username/password if needed |
 
@@ -1202,7 +1319,31 @@ AT+QMTPUB=0,0,0,0,"sensor/temp"
 
 **Tip:** QoS can be 0, 1, or 2 depending on reliability needs.
 
-## 12. MQTT Disconnect
+## 12. MQTT Subscribe
+Subscribe to a topic to receive messages from the broker.
+
+```
+AT+QMTSUB=0,1,"GPS_Tracker/GPS_Board1/Control",0   // QoS 0: simplest, nothing is kept while offline
+(wait for +QMTSUB: 0,1,0,0)
+
+AT+QMTSUB=0,1,"GPS_Tracker/GPS_Board1/Control",1   // QoS 1: use with the session command of step 10
+(wait for +QMTSUB: 0,1,0,1)
+```
+
+Incoming messages arrive by themselves:
+
+```
++QMTRECV: 0,0,GPS_Tracker/GPS_Board1/Control,Test
+```
+
+| Command | Purpose | Notes |
+|---------|---------|-------|
+| `AT+QMTSUB=...` | Subscribe to a topic | `<msg_id>` must be `1` to `65535`, the last number is the QoS |
+| `+QMTRECV: ...` | Incoming message (automatic) | Search for it in every received buffer |
+
+**Tip:** For QoS 1 to work while the module is offline, send `AT+QMTCFG="session",0,0` before `AT+QMTOPEN`, use the same ClientID on every connection, and subscribe at least once before the messages are sent.
+
+## 13. MQTT Disconnect
 Gracefully disconnect from the MQTT broker.
 
 ```
@@ -1215,7 +1356,7 @@ AT+QMTDISC=0                  // Disconnect MQTT session
 
 **Tip:** Always disconnect before restarting or reinitializing the module.
 
-## 13. Summary Table
+## 14. Summary Table
 
 | Step | Action | Required AT Commands |
 |------|--------|---------------------|
@@ -1230,9 +1371,10 @@ AT+QMTDISC=0                  // Disconnect MQTT session
 | 9 | GPRS setup | `AT+QICSGP=1,"APN"`, `AT+QIACT`, `AT+QILOCIP` |
 | 10 | MQTT config | `AT+QMTCFG`, `AT+QMTOPEN`, `AT+QMTCONN` |
 | 11 | MQTT publish | `AT+QMTPUB` |
-| 12 | MQTT disconnect (optional) | `AT+QMTDISC` |
+| 12 | MQTT subscribe | `AT+QMTSUB` |
+| 13 | MQTT disconnect (optional) | `AT+QMTDISC` |
 
-## 14. Notes
+## 15. Notes
 
 ✅ **Check Responses:** Always verify responses (OK, ERROR, or specific codes like `+CREG: 0,1`) after each command.
 
@@ -1245,3 +1387,5 @@ AT+QMTDISC=0                  // Disconnect MQTT session
 💾 **Save Settings:** Use `AT&W` to save configurations if supported, ensuring persistence after reboot.
 
 📞 **Voice Calls:** Ensure the module has a microphone/speaker or headset connected for audio functionality.
+
+🔁 **QoS 1 for Offline Devices:** To receive messages sent while the module was off, use QoS 1 on both the publisher and `AT+QMTSUB`, set `AT+QMTCFG="session",0,0` before `AT+QMTOPEN`, and always connect with the same ClientID.
